@@ -1,3 +1,4 @@
+import re
 import argparse
 import os
 from collections import Counter, defaultdict
@@ -11,7 +12,7 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
 SHAPEFILE = ROOT / "scripts" / "data" / "seoul_district_boundary" / "DRL_DST_AS.shp"
-VALIDATOR_VERSION = "SEOUL_GU_POLYGON_V1"
+VALIDATOR_VERSION = "SEOUL_GU_3WAY_V2"
 
 
 def load_db_url():
@@ -106,10 +107,49 @@ def load_places(conn):
 
     return pd.DataFrame(rows, columns=cols)
 
+def extract_address_district(road_address, lot_address):
+    """
+    주소에서 서울 자치구를 추출한다.
+
+    우선순위:
+    1. road_address
+    2. lot_address
+
+    지원 예:
+    - 서울특별시 종로구 ...
+    - 서울시 종로구 ...
+    - 서울 종로구 ...
+    """
+
+    pattern = re.compile(
+        r"(?:서울특별시|서울시|서울)\s*([가-힣]+구)(?:\s|$)"
+    )
+
+    for source_name, address in [
+        ("ROAD", road_address),
+        ("LOT", lot_address),
+    ]:
+        if address is None or pd.isna(address):
+            continue
+
+        address = str(address).strip()
+
+        if not address:
+            continue
+
+        match = pattern.search(address)
+
+        if match:
+            return match.group(1), source_name
+
+    return None, None
 
 def build_results(places, polygons, region_by_name):
     results = []
 
+    # --------------------------------------------------------
+    # 좌표가 존재하는 Place만 GeoDataFrame으로 변환
+    # --------------------------------------------------------
     usable = places[
         places["latitude"].notna()
         & places["longitude"].notna()
@@ -134,6 +174,7 @@ def build_results(places, polygons, region_by_name):
         predicate="intersects",
     )
 
+    # place_id -> [(region_id, district_name), ...]
     matched_by_place = defaultdict(list)
 
     for _, row in joined.iterrows():
@@ -148,12 +189,25 @@ def build_results(places, polygons, region_by_name):
                     (matched_region_id, matched_name)
                 )
 
+    # --------------------------------------------------------
+    # 3-way validation
+    #
+    # A = address district
+    # D = stored district_region_id
+    # P = coordinate polygon district
+    # --------------------------------------------------------
     for _, p in places.iterrows():
         place_id = int(p["id"])
 
-        expected_region_id = (
+        stored_region_id = (
             int(p["district_region_id"])
             if pd.notna(p["district_region_id"])
+            else None
+        )
+
+        stored_region_name = (
+            str(p["district_name"]).strip()
+            if pd.notna(p["district_name"])
             else None
         )
 
@@ -169,67 +223,134 @@ def build_results(places, polygons, region_by_name):
             else None
         )
 
-        status = None
-        reason = None
+        address_region_name, address_source = (
+            extract_address_district(
+                p["road_address"],
+                p["lot_address"],
+            )
+        )
+
+        address_region_id = (
+            region_by_name.get(address_region_name)
+            if address_region_name is not None
+            else None
+        )
+
+        matches = list(
+            dict.fromkeys(
+                matched_by_place.get(place_id, [])
+            )
+        )
+
         matched_region_id = None
         matched_region_name = None
 
+        if len(matches) == 1:
+            matched_region_id, matched_region_name = matches[0]
+
+        status = None
+        reason = None
+
+        # ----------------------------------------------------
+        # 입력 부족
+        # ----------------------------------------------------
         if latitude is None or longitude is None:
             status = "UNKNOWN"
             reason = "MISSING_COORDINATE"
 
-        elif expected_region_id is None:
+        elif stored_region_id is None:
             status = "UNKNOWN"
             reason = "MISSING_DISTRICT"
 
-        else:
-            matches = list(
-                dict.fromkeys(
-                    matched_by_place.get(place_id, [])
-                )
-            )
+        elif address_region_id is None:
+            status = "UNKNOWN"
+            reason = "UNPARSEABLE_ADDRESS_DISTRICT"
 
-            expected_matches = [
-                x
-                for x in matches
-                if x[0] == expected_region_id
-            ]
+        # ----------------------------------------------------
+        # 좌표가 여러 polygon에 동시에 걸리는 경우
+        # ----------------------------------------------------
+        elif len(matches) > 1:
+            status = "UNKNOWN"
+            reason = "MULTIPLE_MATCH"
 
-            if expected_matches:
-                status = "VALID"
-                matched_region_id = expected_region_id
-                matched_region_name = expected_matches[0][1]
-
-            elif len(matches) == 0:
+        # ----------------------------------------------------
+        # 좌표가 서울 25개 자치구 polygon 어디에도 없음
+        # ----------------------------------------------------
+        elif len(matches) == 0:
+            # 주소와 stored district가 서로 일치한다면,
+            # 두 정보와 좌표만 충돌하므로 coordinate error.
+            if address_region_id == stored_region_id:
                 status = "INVALID"
-                reason = "OUTSIDE_SEOUL"
+                reason = "COORDINATE_OUTSIDE_SEOUL"
 
-            elif len(matches) == 1:
-                status = "INVALID"
-                reason = "OUTSIDE_EXPECTED_DISTRICT"
-                matched_region_id, matched_region_name = matches[0]
-
+            # 주소와 stored district부터 서로 다르다면
+            # 어느 값이 잘못된 것인지 현재 단계에서는 확정 불가.
             else:
                 status = "UNKNOWN"
-                reason = "MULTIPLE_MATCH"
+                reason = "THREE_WAY_MISMATCH"
+
+        # ----------------------------------------------------
+        # 주소 / stored district / 좌표 polygon 비교
+        # ----------------------------------------------------
+        else:
+            a = address_region_id
+            d = stored_region_id
+            p_region = matched_region_id
+
+            # A = D = P
+            if a == d == p_region:
+                status = "VALID"
+                reason = None
+
+            # A = D != P
+            # 주소와 코드가 동의하고 좌표만 다름
+            elif a == d and p_region != a:
+                status = "INVALID"
+                reason = "COORDINATE_DISTRICT_MISMATCH"
+
+            # A = P != D
+            # 주소와 좌표가 동의하고 stored district만 다름
+            elif a == p_region and d != a:
+                status = "UNKNOWN"
+                reason = "DISTRICT_METADATA_MISMATCH"
+
+            # D = P != A
+            # stored district와 좌표가 동의하고 주소만 다름
+            elif d == p_region and a != d:
+                status = "UNKNOWN"
+                reason = "ADDRESS_MISMATCH"
+
+            # A, D, P가 모두 서로 다름
+            else:
+                status = "UNKNOWN"
+                reason = "THREE_WAY_MISMATCH"
 
         results.append({
             "place_id": place_id,
             "place_name": p["name"],
-            "expected_region_id": expected_region_id,
-            "expected_region_name": p["district_name"],
+
+            # 기존 DB 컬럼과 의미를 그대로 유지
+            "expected_region_id": stored_region_id,
+            "expected_region_name": stored_region_name,
             "matched_region_id": matched_region_id,
             "matched_region_name": matched_region_name,
+
+            # 3-way 검증용 정보
+            "address_region_id": address_region_id,
+            "address_region_name": address_region_name,
+            "address_source": address_source,
+
             "latitude": latitude,
             "longitude": longitude,
+
             "status": status,
             "reason": reason,
+
             "road_address": p["road_address"],
             "lot_address": p["lot_address"],
         })
 
     return pd.DataFrame(results)
-
 
 def print_report(results):
     print("\n===== SUMMARY =====")
