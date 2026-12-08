@@ -1,0 +1,11 @@
+﻿id,name,reason,review_method,stored_district,polygon_district,road_address,lot_address,latitude,longitude,kakao_status,kakao_district,kakao_region_3depth,kakao_latitude,kakao_longitude,kakao_matched_address
+4264,북악산 숙정문,DISTRICT_METADATA_MISMATCH,REVERSE,성북구,종로구,서울특별시 종로구 삼청동,,37.5955537,126.9811144,OK,종로구,삼청동,,,
+4329,간송미술관(서울 보화각),DISTRICT_METADATA_MISMATCH,REVERSE,중구,성북구,서울특별시 성북구 성북로 102-11 (성북동),,37.5936764,126.9973796,OK,성북구,성북동,,,
+4331,갤러리에스피,DISTRICT_METADATA_MISMATCH,REVERSE,강남구,용산구,서울특별시 용산구 회나무로44가길 30,,37.5383634,126.9943120,OK,용산구,이태원동,,,
+4402,청계 조명기구상가,ADDRESS_MISMATCH,REVERSE,중구,중구,서울특별시 종로구 청계천로 155,,37.5671406,126.9954361,OK,중구,산림동,,,
+4592,북한산 자락길,DISTRICT_METADATA_MISMATCH,REVERSE,성북구,서대문구,서울특별시 서대문구 홍은동,,37.5948003,126.9429290,OK,서대문구,홍은동,,,
+4852,디뮤지엄,DISTRICT_METADATA_MISMATCH,REVERSE,용산구,성동구,"서울특별시 성동구 왕십리로 83-21 (성수동1가, 아크로 서울포레스트)",,37.5445357,127.0432880,OK,성동구,성수동1가,,,
+5509,스와니예,DISTRICT_METADATA_MISMATCH,REVERSE,서초구,강남구,서울특별시 강남구 강남대로 652 (신사동) 신사스퀘어 2층,,37.5196576,127.0190909,OK,강남구,신사동,,,
+5917,서울생활예술페스티벌,DISTRICT_METADATA_MISMATCH,REVERSE,송파구,용산구,서울특별시 용산구 양녕로 445 (이촌동) 한강 노들섬,,37.5177179,126.9580520,OK,용산구,이촌동,,,
+179643,테스트 사업장,MISSING_COORDINATE,FORWARD,,,서울특별시 테스트 주소,,,,NO_RESULT,,,,,
+179644,sy 테스트 상점,MISSING_COORDINATE,FORWARD,,,서울 강남구 테스트로 1,,,,NO_RESULT,,,,,
