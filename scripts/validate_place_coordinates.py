@@ -163,9 +163,9 @@ def verify_region_mapping(
         )
 
 
-def load_places(conn):
+def load_places(conn, place_ids=None):
     with conn.cursor() as cur:
-        cur.execute("""
+        query = """
             SELECT
                 p.id,
                 p.name,
@@ -178,8 +178,11 @@ def load_places(conn):
             FROM places p
             LEFT JOIN regions r
               ON r.id = p.district_region_id
-            ORDER BY p.id
-        """)
+        """
+        if place_ids is not None:
+            query += " WHERE p.id = ANY(%s::bigint[])"
+        query += " ORDER BY p.id"
+        cur.execute(query, (place_ids,) if place_ids is not None else None)
 
         rows = cur.fetchall()
 
@@ -191,6 +194,7 @@ def load_places(conn):
     return pd.DataFrame(
         rows,
         columns=cols,
+        dtype=object,
     )
 
 
@@ -1523,7 +1527,7 @@ def print_report(results):
         )
 
 
-def write_review_csv(results):
+def write_review_csv(results, review_csv=REVIEW_CSV):
     review = results[
         results[
             "verification_method"
@@ -1531,14 +1535,14 @@ def write_review_csv(results):
     ].copy()
 
     review.to_csv(
-        REVIEW_CSV,
+        review_csv,
         index=False,
         encoding="utf-8-sig",
     )
 
     print(
         "\nGeocoding review CSV:",
-        REVIEW_CSV,
+        review_csv,
     )
 
     print(
@@ -1554,6 +1558,7 @@ def write_review_csv(results):
 def apply_results(
     conn,
     results,
+    checked_places=None,
 ):
     sql = """
         INSERT INTO place_coordinate_validations (
@@ -1623,8 +1628,8 @@ def apply_results(
                 )
                 else None,
 
-                r["latitude"],
-                r["longitude"],
+                r["latitude"] if pd.notna(r["latitude"]) else None,
+                r["longitude"] if pd.notna(r["longitude"]) else None,
                 r["status"],
 
                 None
@@ -1640,6 +1645,33 @@ def apply_results(
     batch_size = 5000
 
     with conn.cursor() as cur:
+        if checked_places is not None:
+            # Lock and compare the inputs before publishing a targeted snapshot.
+            for place in checked_places.itertuples(index=False):
+                cur.execute(
+                    """
+                    SELECT id FROM places
+                    WHERE id = %s
+                      AND district_region_id IS NOT DISTINCT FROM %s
+                      AND latitude IS NOT DISTINCT FROM %s
+                      AND longitude IS NOT DISTINCT FROM %s
+                      AND road_address IS NOT DISTINCT FROM %s
+                      AND lot_address IS NOT DISTINCT FROM %s
+                    FOR UPDATE
+                    """,
+                    (
+                        int(place.id),
+                        int(place.district_region_id)
+                        if pd.notna(place.district_region_id) else None,
+                        place.latitude if pd.notna(place.latitude) else None,
+                        place.longitude if pd.notna(place.longitude) else None,
+                        place.road_address,
+                        place.lot_address,
+                    ),
+                )
+                if cur.fetchone() is None:
+                    raise RuntimeError(f"Validation inputs changed: place_id={place.id}")
+
         for start in range(
             0,
             len(rows),
@@ -1683,7 +1715,12 @@ def main():
         ),
     )
 
+    parser.add_argument("--place-id", type=int, action="append")
+    parser.add_argument("--review-csv", type=Path, default=REVIEW_CSV)
+    parser.add_argument("--strict-api-errors", action="store_true")
     args = parser.parse_args()
+    if args.place_id and any(place_id < 1 for place_id in args.place_id):
+        parser.error("--place-id must be positive")
 
     print(
         "Validator:",
@@ -1733,9 +1770,10 @@ def main():
             "Loading places..."
         )
 
-        places = load_places(
-            conn
-        )
+        places = load_places(conn, args.place_id)
+        if places.empty:
+            print("No matching places.")
+            return
 
         print(
             "Places:",
@@ -1757,9 +1795,9 @@ def main():
             results
         )
 
-        write_review_csv(
-            results
-        )
+        write_review_csv(results, args.review_csv)
+        if args.strict_api_errors and (results["reason"] == "GEOCODING_API_ERROR").any():
+            raise RuntimeError("Geocoding API failed. Validation remains pending.")
 
         if args.apply:
             print(
@@ -1769,6 +1807,7 @@ def main():
             apply_results(
                 conn,
                 results,
+                places if args.place_id is not None else None,
             )
 
             print(

@@ -1384,6 +1384,19 @@ private getCurrentKstMonthStart(): Date {
     }
   }
 
+  private async runPendingTourCoordinateValidation() {
+    try {
+      const output = await this.tourService.validatePendingTourCoordinates();
+      const summary = output.split('\n').find((line) => line.startsWith('Tour places pending'));
+      if (summary) this.logger.log(summary);
+      return { status: 'SUCCESS' as const };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Tour coordinate validation failed; pending places will be retried: ${message.slice(0, 2500)}`);
+      return { status: 'FAILED' as const };
+    }
+  }
+
   /**
    * 서울 TourAPI 증분 동기화.
    *
@@ -1392,8 +1405,8 @@ private getCurrentKstMonthStart(): Date {
    *    detailCommon2/detailIntro2 refresh
    * 3. 전체 단계 성공 시 sync run SUCCESS
    *
-   * 신규/unmapped TourAPI contentId는
-   * Place로 자동 생성하지 않는다.
+   * 새 장소와 위치 변경은 저장 후 V3로 검증한다.
+   * 좌표 검증 실패는 pending 상태로 남겨 후속 실행에서 재시도한다.
    */
   async runTourIncrementalSync(
     force = false,
@@ -1421,11 +1434,8 @@ private getCurrentKstMonthStart(): Date {
           'TourAPI incremental sync is not due yet. Skipping.',
         );
 
-        return {
-          skipped: true,
-          reason:
-            'NOT_DUE',
-        };
+        const coordinateValidation = await this.runPendingTourCoordinateValidation();
+        return { skipped: true, reason: 'NOT_DUE', coordinateValidation };
       }
     }
 
@@ -1476,6 +1486,7 @@ private getCurrentKstMonthStart(): Date {
       const incremental =
         await this.tourService
           .syncSeoulIncremental();
+      const coordinateValidation = await this.runPendingTourCoordinateValidation();
 
       /*
        * Stage 2:
@@ -1550,6 +1561,7 @@ private getCurrentKstMonthStart(): Date {
             'FAILED',
 
           incremental,
+          coordinateValidation,
           details,
         };
       }
@@ -1586,6 +1598,8 @@ private getCurrentKstMonthStart(): Date {
           `active=${incremental.activeCount}, ` +
           `inactive=${incremental.inactiveCount}, ` +
           `unmappedActive=${incremental.unmappedActiveCount}, ` +
+          `created=${incremental.createdPlaceCount}, linked=${incremental.linkedPlaceCount}, ` +
+          `updated=${incremental.updatedPlaceCount}, registrationReview=${incremental.registrationReviewCount}, ` +
           `detailCommon=${details.commonInsertedCount}, ` +
           `detailIntro=${details.introInsertedCount}, ` +
           `detailApiCalls=${details.apiCallCount}, ` +
@@ -1615,6 +1629,7 @@ private getCurrentKstMonthStart(): Date {
           run.id,
 
         incremental,
+        coordinateValidation,
         details,
 
         operatingHours,

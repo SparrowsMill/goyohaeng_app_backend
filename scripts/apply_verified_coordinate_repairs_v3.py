@@ -197,6 +197,8 @@ def main():
         help="Actually update verified coordinates",
     )
 
+    parser.add_argument("--review-csv", type=Path, default=REVIEW)
+    parser.add_argument("--strict-api-errors", action="store_true")
     args = parser.parse_args()
 
     load_dotenv(ROOT / ".env")
@@ -221,12 +223,12 @@ def main():
             "KAKAO_REST_API_KEY or KAKAO_API_KEY not found"
         )
 
-    if not REVIEW.exists():
+    if not args.review_csv.exists():
         raise RuntimeError(
             "Run validate_place_coordinates.py first."
         )
 
-    review = pd.read_csv(REVIEW)
+    review = pd.read_csv(args.review_csv)
 
     candidates = review[
         (review["status"] == "INVALID")
@@ -289,6 +291,8 @@ def main():
             )
 
         except Exception as e:
+            if args.strict_api_errors:
+                raise RuntimeError(f"Repair geocoding failed: place_id={pid}") from e
             unresolved.append(
                 (
                     pid,
@@ -322,8 +326,12 @@ def main():
                 "place_name": row.get(
                     "place_name"
                 ),
-                "old_latitude": None,
-                "old_longitude": None,
+                "old_latitude": float(row["latitude"]),
+                "old_longitude": float(row["longitude"]),
+                "road_address": row["road_address"] if pd.notna(row["road_address"]) else None,
+                "lot_address": row["lot_address"] if pd.notna(row["lot_address"]) else None,
+                "expected_region_id": int(row["expected_region_id"])
+                if pd.notna(row["expected_region_id"]) else None,
                 "new_latitude": float(lat),
                 "new_longitude": float(lon),
                 "reverse_road": reverse_road,
@@ -334,55 +342,19 @@ def main():
 
         time.sleep(0.05)
 
-    # --------------------------------------------------------
-    # DB current coordinate 확인
-    # --------------------------------------------------------
-
-    safe_ids = [
-        x["place_id"]
-        for x in safe
-    ]
-
     with psycopg.connect(db_url) as conn:
-
-        if safe_ids:
+        if safe:
             with conn.cursor() as cur:
                 cur.execute(
-                    """
-                    SELECT
-                        id,
-                        latitude,
-                        longitude
-                    FROM places
-                    WHERE id = ANY(%s)
-                    """,
-                    (safe_ids,),
+                    "SELECT id FROM places WHERE id = ANY(%s::bigint[])"
+                    " AND owner_locked_fields && ARRAY['latitude', 'longitude', 'roadAddress',"
+                    " 'lotAddress', 'districtRegionId', 'road_address', 'lot_address',"
+                    " 'district_region_id']::text[]",
+                    ([item["place_id"] for item in safe],),
                 )
-
-                current = {
-                    int(pid): (
-                        float(lat),
-                        float(lon),
-                    )
-                    for pid, lat, lon
-                    in cur.fetchall()
-                }
-
-            for item in safe:
-                pid = item["place_id"]
-
-                if pid not in current:
-                    raise RuntimeError(
-                        f"place_id={pid} missing from DB"
-                    )
-
-                item[
-                    "old_latitude"
-                ] = current[pid][0]
-
-                item[
-                    "old_longitude"
-                ] = current[pid][1]
+                locked_ids = {row[0] for row in cur.fetchall()}
+            unresolved.extend((pid, "OWNER_LOCKED_LOCATION") for pid in sorted(locked_ids))
+            safe = [item for item in safe if item["place_id"] not in locked_ids]
 
         print(
             "\n===== SAFE TO APPLY ====="
@@ -471,6 +443,13 @@ def main():
                     WHERE id = %s
                       AND ABS(latitude - %s) <= %s
                       AND ABS(longitude - %s) <= %s
+                      AND road_address IS NOT DISTINCT FROM %s
+                      AND lot_address IS NOT DISTINCT FROM %s
+                      AND district_region_id IS NOT DISTINCT FROM %s
+                      AND NOT (owner_locked_fields && ARRAY[
+                        'latitude', 'longitude', 'roadAddress', 'lotAddress',
+                        'districtRegionId', 'road_address', 'lot_address', 'district_region_id'
+                      ]::text[])
                     """,
                     (
                         new_lat,
@@ -480,6 +459,9 @@ def main():
                         TOL,
                         old_lon,
                         TOL,
+                        item["road_address"],
+                        item["lot_address"],
+                        item["expected_region_id"],
                     ),
                 )
 
