@@ -1,0 +1,669 @@
+===== REGIONS 100-135 =====
+  // 아직 GAP Score 계산 결과가 없는 경우
+  if (!latestRun) {
+    return {
+      run: null,
+      items: [],
+      total: 0,
+    };
+  }
+
+  // 2. 최신 run의 모든 장소 GAP Score 조회
+  const scores =
+    await this.prisma.gapScoreHistory.findMany({
+      where: {
+        runId: latestRun.id,
+
+        place: {
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+
+  districtRegionId: {
+    not: null,
+  },
+},
+      },
+
+      select: {
+        gapScore: true,
+
+        place: {
+          select: {
+            districtRegionId: true,
+
+===== REGIONS 365-455 =====
+    const districts = region.children.filter(
+      (child) => child.regionType === 'DISTRICT',
+    );
+
+    const districtIds = districts.map(
+      (district) => district.id,
+    );
+
+    const counts =
+      districtIds.length === 0
+        ? []
+        : await this.prisma.place.groupBy({
+            by: ['districtRegionId'],
+
+            where: {
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+
+  districtRegionId: {
+    in: districtIds,
+  },
+},
+
+            _count: {
+              _all: true,
+            },
+          });
+
+    const countMap = new Map(
+      counts.map((count) => [
+        count.districtRegionId?.toString(),
+        count._count._all,
+      ]),
+    );
+
+    const children = districts.map(
+      (district) => ({
+        regionId: Number(district.id),
+        regionName: district.name,
+        spotCount:
+          countMap.get(
+            district.id.toString(),
+          ) ?? 0,
+      }),
+    );
+
+    const spotCount = children.reduce(
+      (sum, district) =>
+        sum + district.spotCount,
+      0,
+    );
+
+    return {
+      regionId: Number(region.id),
+      regionName: region.name,
+      spotCount,
+      children,
+    };
+  }
+
+  /*
+   * DISTRICT인 경우:
+   * 해당 구의 장소 수만 집계
+   */
+  const spotCount =
+  await this.prisma.place.count({
+    where: {
+      status: 'ACTIVE',
+
+      coordinateValidation: {
+        is: {
+          status: 'VALID',
+        },
+      },
+
+      districtRegionId: region.id,
+    },
+  });
+
+  return {
+    regionId: Number(region.id),
+    regionName: region.name,
+    spotCount,
+    children: [],
+  };
+}
+
+===== USERS 530-565 =====
+  page: number = 1,
+  limit: number = 20,
+) {
+  const safePage = Math.max(page, 1);
+  const safeLimit = Math.min(
+    Math.max(limit, 1),
+    100,
+  );
+
+  const skip =
+    (safePage - 1) * safeLimit;
+
+  const where = {
+  userId: BigInt(userId),
+
+  place: {
+    status: 'ACTIVE',
+
+    coordinateValidation: {
+      is: {
+        status: 'VALID',
+      },
+    },
+  },
+};
+
+  const [favorites, total] =
+    await Promise.all([
+      this.prisma.placeFavorite.findMany({
+        where,
+
+        orderBy: {
+          createdAt: 'desc',
+        },
+
+        skip,
+
+===== PLACES 180-220 =====
+            {
+              parentId:
+                selectedCategoryId,
+            },
+          ],
+        },
+
+        select: {
+          id: true,
+        },
+      });
+
+    categoryIds =
+      categories.map(
+        (category) =>
+          category.id,
+      );
+  }
+
+  const where = {
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+
+  ...(regionId !== undefined && {
+    districtRegionId:
+      BigInt(regionId),
+  }),
+
+  ...(categoryIds !== undefined && {
+    categoryId: {
+      in: categoryIds,
+    },
+  }),
+};
+
+  const skip =
+
+===== PLACES 445-480 =====
+): Promise<PlaceDetail | undefined> {
+  const now =
+    new Date();
+
+  /*
+   * 장소 상세와 최신 production GAP run을
+   * 동시에 조회
+   */
+  const [
+    place,
+    latestRun,
+  ] =
+    await Promise.all([
+      this.prisma.place.findFirst({
+        where: {
+  id: BigInt(id),
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+},
+
+        include: {
+          images: {
+            where: {
+              isActive: true,
+            },
+
+            orderBy: {
+              displayOrder: 'asc',
+            },
+          },
+
+
+===== PLACES ALL COORD FILTER CONTEXTS =====
+
+----- around 1530 -----
+      .toString()
+      .padStart(2, '0');
+
+    return `${hour}:${minute}`;
+  }
+
+  async getTrendSummary(
+  placeId: number,
+) {
+  const place =
+    await this.prisma.place.findFirst({
+      where: {
+  id: BigInt(placeId),
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+},
+
+      select: {
+        id: true,
+        name: true,
+
+        trendSnapshots: {
+          orderBy: {
+            generatedAt: 'desc',
+          },
+          take: 1,
+
+          select: {
+            summaryText: true,
+            keywords: true,
+            periodStart: true,
+
+----- around 1695 -----
+        id: number;
+        name: string;
+        quantity: number;
+      } | null;
+    }
+  | undefined
+> {
+  // 1. 존재하는 활성 장소인지 확인
+  const place =
+    await this.prisma.place.findFirst({
+      where: {
+  id: BigInt(placeId),
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+},
+      select: {
+        id: true,
+      },
+    });
+
+  if (!place) {
+    return undefined;
+  }
+
+  return this.prisma.$transaction(
+    async (tx) => {
+      // 2. 이 사용자가 이 장소의 트렌드 보상을
+      // 이미 받은 적이 있는지 확인
+      const existingReward =
+        await tx.ingredientTransaction.findFirst({
+          where: {
+
+----- around 1860 -----
+}
+
+async getGapScore(
+  placeId: number,
+) {
+  /*
+   * 1. 활성 장소 확인
+   */
+  const place =
+    await this.prisma.place.findFirst({
+      where: {
+  id: BigInt(placeId),
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+},
+
+      select: {
+        id: true,
+        name: true,
+        categoryId: true,
+        districtRegionId: true,
+      },
+    });
+
+  if (!place) {
+    return undefined;
+  }
+
+  /*
+   * 2. 현재 production에서 사용할
+   * 최신 GAP run을 하나만 선택
+
+----- around 2013 -----
+    number | null = null;
+
+  if (
+    place.districtRegionId !== null &&
+    place.categoryId !== null
+  ) {
+    const average =
+      await this.prisma.gapScoreHistory.aggregate({
+        where: {
+          runId: latestRun.id,
+
+          place: {
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+
+  districtRegionId:
+    place.districtRegionId,
+
+  categoryId:
+    place.categoryId,
+},
+        },
+
+        _avg: {
+          gapScore: true,
+        },
+      });
+
+    regionCategoryAverageGapScore =
+      average._avg.gapScore === null
+        ? null
+
+----- around 2151 -----
+      ),
+  };
+}
+
+async getGapHistory(
+  placeId: number,
+  period: '7d' | '1m' | '3m',
+) {
+  const place =
+    await this.prisma.place.findFirst({
+      where: {
+  id: BigInt(placeId),
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+},
+
+      select: {
+        id: true,
+      },
+    });
+
+  if (!place) {
+    return undefined;
+  }
+
+  const now =
+    new Date();
+
+  const startDate =
+    new Date(now);
+
+
+----- around 2336 -----
+        (category) =>
+          category.id,
+      );
+  }
+
+  /*
+   * 위에서 선택한 단 하나의 production run만 사용
+   */
+  const where = {
+  runId: latestRun.id,
+
+  place: {
+    status: 'ACTIVE',
+
+    coordinateValidation: {
+      is: {
+        status: 'VALID',
+      },
+    },
+
+    ...(regionId !== undefined && {
+      districtRegionId:
+        BigInt(regionId),
+    }),
+
+    ...(categoryIds !== undefined && {
+      categoryId: {
+        in: categoryIds,
+      },
+    }),
+  },
+};
+
+  const [scores, total] =
+    await Promise.all([
+      this.prisma.gapScoreHistory.findMany({
+
+----- around 2605 -----
+    Math.min(
+      Math.max(limit, 1),
+      20,
+    );
+
+  /*
+   * 1. 기준 장소 조회
+   */
+  const place =
+    await this.prisma.place.findFirst({
+      where: {
+  id: BigInt(placeId),
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+},
+
+      select: {
+        id: true,
+        name: true,
+        categoryId: true,
+        districtRegionId: true,
+      },
+    });
+
+  if (!place) {
+    return undefined;
+  }
+
+  /*
+   * 같은 지역 + 같은 카테고리를 기준으로 추천하므로
+   * 둘 중 하나라도 없으면 추천 불가
+
+----- around 2766 -----
+   * 같은 지역 + 같은 카테고리 후보 조회
+   */
+  const candidates =
+    await this.prisma.gapScoreHistory.findMany({
+      where: {
+        runId: latestRun.id,
+
+        placeId: {
+          not: place.id,
+        },
+
+        place: {
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+
+  districtRegionId:
+    place.districtRegionId,
+
+  categoryId:
+    place.categoryId,
+},
+      },
+
+      select: {
+        gapScore: true,
+        gapPercentile: true,
+
+        onlineScore: true,
+        offlineScore: true,
+
+        place: {
+
+----- around 3089 -----
+  }
+
+  /*
+   * 위에서 선택한 production run의
+   * GAP Score만 지도에 사용
+   */
+  const scores =
+    await this.prisma.gapScoreHistory.findMany({
+      where: {
+        runId: latestRun.id,
+
+        place: {
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+
+  /*
+   * 지도 마커를 찍으려면
+   * 좌표가 반드시 존재해야 함
+   */
+  latitude: {
+    not: null,
+  },
+
+  longitude: {
+    not: null,
+  },
+
+  ...(regionId !== undefined && {
+    districtRegionId:
+      BigInt(regionId),
+  }),
+
+----- around 3314 -----
+): Promise<
+  | {
+      placeId: number;
+      isFavorite: boolean;
+    }
+  | undefined
+> {
+  // 활성 장소인지 확인
+  const place =
+    await this.prisma.place.findFirst({
+      where: {
+  id: BigInt(placeId),
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+},
+      select: {
+        id: true,
+      },
+    });
+
+  if (!place) {
+    return undefined;
+  }
+
+  // 이미 즐겨찾기한 장소여도 중복 생성하지 않음
+  await this.prisma.placeFavorite.upsert({
+    where: {
+      userId_placeId: {
+        userId: BigInt(userId),
+        placeId: BigInt(placeId),
+      },
+
+----- around 3406 -----
+
+  async getVisitStatus(
+  userId: number,
+  placeId: number,
+): Promise<{
+  placeId: number;
+  visited: boolean;
+}> {
+  const place =
+    await this.prisma.place.findFirst({
+      where: {
+  id: BigInt(placeId),
+  status: 'ACTIVE',
+
+  coordinateValidation: {
+    is: {
+      status: 'VALID',
+    },
+  },
+},
+      select: {
+        id: true,
+      },
+    });
+
+  if (!place) {
+    throw new Error(
+      'PLACE_NOT_FOUND',
+    );
+  }
+
+  const verification =
+    await this.prisma.visitVerification.findFirst({
+      where: {
+        userId: BigInt(userId),
+        placeId: BigInt(placeId),

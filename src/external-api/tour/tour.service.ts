@@ -41,6 +41,41 @@ type TourSyncPreparedItem = {
   payload: Record<string, any>;
 };
 
+const TOUR_LOCATION_FIELDS = [
+  'latitude', 'longitude', 'roadAddress', 'lotAddress', 'districtRegionId',
+  'road_address', 'lot_address', 'district_region_id',
+];
+
+function tourText(value: unknown, maxLength: number): string | null {
+  const text = typeof value === 'string' || typeof value === 'number'
+    ? String(value).trim()
+    : '';
+  return text && text.length <= maxLength ? text : null;
+}
+
+function tourCoordinate(value: unknown, limit: number): number | null {
+  const text = tourText(value, 80);
+  if (!text) return null;
+
+  const coordinate = Number(text);
+  if (!Number.isFinite(coordinate) || Math.abs(coordinate) > limit || coordinate === 0) {
+    return null;
+  }
+  return Number(coordinate.toFixed(7));
+}
+
+function tourLocation(payload: Record<string, unknown>) {
+  const latitude = tourCoordinate(payload.mapy, 90);
+  const longitude = tourCoordinate(payload.mapx, 180);
+
+  return {
+    roadAddress: tourText(payload.addr1, 500),
+    districtCode: tourText(payload.lDongSignguCd, 100),
+    latitude: longitude === null ? null : latitude,
+    longitude: latitude === null ? null : longitude,
+  };
+}
+
 type PreparedSeoulTourIncrementalSync = {
   months: string[];
   fetchedCount: number;
@@ -1075,35 +1110,12 @@ export class TourService {
       );
     }
 
-    const activeItems =
-      this.dedupeTourSyncItems(
-        activeRaw,
-      );
-
-    const inactiveItems =
-      this.dedupeTourSyncItems(
-        inactiveRaw,
-      );
-
-    const activeIds =
-      new Set(
-        activeItems.map(
-          (item) =>
-            item.contentId,
-        ),
-      );
-
-    const duplicateContentIds =
-      inactiveItems
-        .filter((item) =>
-          activeIds.has(
-            item.contentId,
-          ),
-        )
-        .map(
-          (item) =>
-            item.contentId,
-        );
+    // When a content ID appears in several months, use its latest state.
+    // In a timestamp tie, the non-displayed state takes precedence.
+    const latestItems = this.dedupeTourSyncItems([...activeRaw, ...inactiveRaw]);
+    const activeItems = latestItems.filter((item) => item.showflag === '1');
+    const inactiveItems = latestItems.filter((item) => item.showflag === '0');
+    const duplicateContentIds: string[] = [];
 
     const allIds = [
       ...new Set([
@@ -1229,413 +1241,346 @@ export class TourService {
   }
 
   /**
-   * prepareSeoulIncrementalSync() 결과를 DB에 반영한다.
-   *
-   * 원칙:
-   * - 신규/unmapped contentId로 Place를 임의 생성하지 않는다.
-   * - showflag=0이어도 Place 자체를 삭제/비활성화하지 않는다.
-   * - 기존 place_external_ids 연결은 유지한다.
-   * - areaBasedSyncList2 RAW는 sourceModifiedAt 기준 중복 저장을 피한다.
-   * - 기존 mapped ACTIVE 장소의 TOUR_LCLS 매핑만 최신 값으로 교체한다.
-   * - 전체 TOUR_LCLS를 delete하지 않는다.
+   * Persist RAW, canonical changes and durable validation work together.
    */
   async applyPreparedSeoulIncrementalSync(
     prepared: PreparedSeoulTourIncrementalSync,
   ) {
-    if (
-      prepared.duplicateContentIds.length > 0
-    ) {
-      throw new Error(
-        `TourAPI sync contains contentIds in both active/inactive sets: ` +
-          prepared.duplicateContentIds.join(', '),
-      );
+    if (prepared.duplicateContentIds.length > 0) {
+      throw new Error('TourAPI sync contains unresolved duplicate content IDs');
     }
 
-    const source =
-      await this.getTourApiSource();
-
-    const allItems = [
-      ...prepared.activeItems,
-      ...prepared.inactiveItems,
-    ];
-
-    const allContentIds = [
-      ...new Set(
-        allItems.map(
-          (item) => item.contentId,
-        ),
-      ),
-    ];
-
-    const externalIds =
-      allContentIds.length === 0
-        ? []
-        : await this.prisma
-            .placeExternalId
-            .findMany({
-              where: {
-                sourceId: source.id,
-                idType: 'CONTENT_ID',
-                externalId: {
-                  in: allContentIds,
-                },
-              },
-              select: {
-                id: true,
-                placeId: true,
-                externalId: true,
-              },
-            });
-
-    const placeByContentId =
-      new Map<string, bigint>();
-
-    for (const row of externalIds) {
-      placeByContentId.set(
-        row.externalId,
-        row.placeId,
-      );
-    }
-
-    /*
-     * ACTIVE + mapped인 장소만 category를 갱신한다.
-     * inactive/unmapped 연결은 파괴하지 않는다.
-     */
-    const mappedActiveItems =
-      prepared.activeItems.filter(
-        (item) =>
-          placeByContentId.has(
-            item.contentId,
-          ),
-      );
-
-    const categories =
-      await this.prisma.externalCategory.findMany({
-        where: {
-          sourceId: source.id,
-          scheme: 'TOUR_LCLS',
-        },
-        select: {
-          id: true,
-          level: true,
-          externalCode: true,
-        },
-      });
-
-    const categoryByCode =
-      new Map<string, bigint>();
-
-    for (const category of categories) {
-      categoryByCode.set(
-        `${category.level}:${category.externalCode}`,
-        category.id,
-      );
-    }
-
-    /*
-     * DB mutation 전에 모든 LCLS 코드를 검증한다.
-     */
-    const preparedCategoryMappings:
-      Array<{
-        placeId: bigint;
-        externalCategoryIds: bigint[];
-      }> = [];
-
-    for (const item of mappedActiveItems) {
-      const placeId =
-        placeByContentId.get(
-          item.contentId,
-        )!;
-
-      const codes = [
-        {
-          level: 1,
-          code:
-            item.payload
-              ?.lclsSystm1,
-        },
-        {
-          level: 2,
-          code:
-            item.payload
-              ?.lclsSystm2,
-        },
-        {
-          level: 3,
-          code:
-            item.payload
-              ?.lclsSystm3,
-        },
-      ];
-
-      const externalCategoryIds:
-        bigint[] = [];
-
-      for (const row of codes) {
-        const code =
-          row.code == null
-            ? ''
-            : String(
-                row.code,
-              ).trim();
-
-        if (!code) {
-          continue;
-        }
-
-        const externalCategoryId =
-          categoryByCode.get(
-            `${row.level}:${code}`,
-          );
-
-        if (!externalCategoryId) {
-          throw new Error(
-            `Unknown TOUR_LCLS code before DB mutation: ` +
-              `level=${row.level}, ` +
-              `code=${code}, ` +
-              `contentId=${item.contentId}`,
-          );
-        }
-
-        externalCategoryIds.push(
-          externalCategoryId,
-        );
-      }
-
-      preparedCategoryMappings.push({
-        placeId,
-        externalCategoryIds,
-      });
-    }
-
+    const source = await this.getTourApiSource();
+    const allItems = [...prepared.activeItems, ...prepared.inactiveItems];
+    const allContentIds = allItems.map((item) => item.contentId);
     const now = new Date();
 
-    return this.prisma.$transaction(
-      async (tx) => {
-        let rawInsertedCount = 0;
-        let rawSkippedCount = 0;
-        let externalIdTouchedCount = 0;
-        let categoryMappedPlaceCount = 0;
-        let categoryRowCount = 0;
+    return this.prisma.$transaction(async (tx) => {
+      // Keep mapping lookup, duplicate detection and creation serialized across workers.
+      await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(47806, 2)`;
 
-        /*
-         * 1. 증분 API RAW 저장
-         */
-        for (const item of allItems) {
-          const sourceModifiedAt =
-            this.parseTourDateTime(
-              item.modifiedTime ??
-                undefined,
-            );
+      const externalIds = await tx.placeExternalId.findMany({
+        where: { sourceId: source.id, idType: 'CONTENT_ID', externalId: { in: allContentIds } },
+        select: { id: true, placeId: true, externalId: true },
+      });
+      const mappings = new Map(externalIds.map((row) => [row.externalId, row]));
 
-          const existing =
-            await tx.rawTourApi.findFirst({
-              where: {
-                sourceId: source.id,
-                endpoint:
-                  'areaBasedSyncList2',
-                contentId:
-                  item.contentId,
+      const districtCodes = await tx.regionExternalCode.findMany({
+        where: {
+          sourceId: source.id,
+          codeType: 'SIGUNGU_CODE',
+          region: { regionType: 'DISTRICT', parent: { name: '서울특별시' } },
+        },
+        select: { externalCode: true, regionId: true },
+      });
+      const districtByCode = new Map(districtCodes.map((row) => [row.externalCode, row.regionId]));
+      const externalCategories = await tx.externalCategory.findMany({
+        where: { sourceId: source.id, scheme: 'TOUR_LCLS' },
+        select: { id: true, level: true, externalCode: true },
+      });
+      const externalCategoryByCode = new Map(
+        externalCategories.map((row) => [`${row.level}:${row.externalCode}`, row.id]),
+      );
+      const categoryMappings = await tx.categoryMapping.findMany({
+        where: { sourceId: source.id, scheme: 'TOUR_LCLS', category: { isActive: true } },
+        select: { externalLevel: true, externalCode: true, categoryId: true },
+      });
+      const categoryByCode = new Map(
+        categoryMappings.map((row) => [`${row.externalLevel}:${row.externalCode}`, row.categoryId]),
+      );
 
-                ...(sourceModifiedAt
-                  ? {
-                      sourceModifiedAt,
-                    }
-                  : {}),
-              },
-              select: {
-                id: true,
-              },
-            });
+      let rawInsertedCount = 0;
+      let rawSkippedCount = 0;
+      let externalIdTouchedCount = 0;
+      let categoryMappedPlaceCount = 0;
+      let categoryRowCount = 0;
+      let createdPlaceCount = 0;
+      let linkedPlaceCount = 0;
+      let updatedPlaceCount = 0;
+      const validationPlaceIds = new Set<string>();
+      const registrationReview: Array<{ contentId: string; reason: string }> = [];
 
-          if (existing) {
-            rawSkippedCount++;
-          } else {
-            await tx.rawTourApi.create({
-              data: {
-                sourceId:
-                  source.id,
+      for (const item of allItems) {
+        const sourceModifiedAt = this.parseTourDateTime(item.modifiedTime ?? undefined);
+        const previousOrder = [
+          { sourceModifiedAt: 'desc' as const },
+          { fetchedAt: 'desc' as const },
+          { id: 'desc' as const },
+        ];
+        const rawKey = { sourceId: source.id, contentId: item.contentId };
+        const previous = sourceModifiedAt === null ? null : await tx.rawTourApi.findFirst({
+          where: {
+            ...rawKey,
+            endpoint: 'areaBasedSyncList2',
+            sourceModifiedAt: { not: null },
+          },
+          orderBy: previousOrder,
+        });
+        const matchingRaw = await tx.rawTourApi.findFirst({
+          where: {
+            ...rawKey,
+            endpoint: 'areaBasedSyncList2',
+            sourceModifiedAt,
+            requestPayload: { path: ['showflag'], equals: item.showflag },
+          },
+          select: { id: true },
+        });
+        const requestPayload = {
+          showflag: item.showflag,
+          modifiedtime: item.modifiedTime?.slice(0, 6) ?? null,
+          lDongRegnCd: '11',
+          arrange: 'C',
+        };
+        const raw = matchingRaw ?? await tx.rawTourApi.create({
+          data: {
+            ...rawKey,
+            endpoint: 'areaBasedSyncList2',
+            contentTypeId: item.contentTypeId,
+            sourceModifiedAt,
+            requestPayload,
+            responsePayload: { ...item.payload, showflag: item.showflag },
+          },
+          select: { id: true },
+        });
+        if (matchingRaw) rawSkippedCount++;
+        else rawInsertedCount++;
 
-                endpoint:
-                  'areaBasedSyncList2',
-
-                contentId:
-                  item.contentId,
-
-                contentTypeId:
-                  item.contentTypeId,
-
-                requestPayload: {
-                  showflag:
-                    item.showflag,
-
-                  modifiedtime:
-                    item.modifiedTime
-                      ?.slice(0, 6) ??
-                    null,
-
-                  lDongRegnCd:
-                    '11',
-
-                  arrange:
-                    'C',
-                },
-
-                responsePayload:
-                  item.payload,
-
-                sourceModifiedAt,
-              },
-            });
-
-            rawInsertedCount++;
-          }
-        }
-
-        /*
-         * 2. 기존 external-id 연결의 lastSeenAt만 갱신.
-         *
-         * 신규 contentId는 여기서 Place를 만들지 않는다.
-         */
-        for (const row of externalIds) {
-          await tx.placeExternalId.update({
-            where: {
-              id: row.id,
-            },
-            data: {
-              lastSeenAt:
-                now,
-            },
-          });
-
+        const mapping = mappings.get(item.contentId);
+        if (mapping) {
+          await tx.placeExternalId.update({ where: { id: mapping.id }, data: { lastSeenAt: now } });
           externalIdTouchedCount++;
         }
 
-        /*
-         * 3. 변경된 ACTIVE 기존 장소에 대해서만
-         *    TOUR_LCLS mapping을 place 단위로 교체.
-         *
-         * 기존 구현처럼 전체 TOUR_LCLS를 삭제하지 않는다.
-         */
-        for (
-          const mapping
-          of preparedCategoryMappings
-        ) {
-          await tx.placeExternalCategory.deleteMany({
-            where: {
-              placeId:
-                mapping.placeId,
+        if (item.showflag === '0') continue;
+        if (!sourceModifiedAt) {
+          registrationReview.push({ contentId: item.contentId, reason: 'MISSING_MODIFIED_TIME' });
+          continue;
+        }
+        if (previous?.sourceModifiedAt) {
+          const previousTime = previous.sourceModifiedAt.getTime();
+          const currentTime = sourceModifiedAt.getTime();
+          const previousRequest = previous.requestPayload as Record<string, unknown> | null;
+          if (previousTime > currentTime ||
+              (previousTime === currentTime && previousRequest?.showflag === '0')) {
+            continue;
+          }
+          if (previousTime === currentTime && previousRequest?.placeApplied === true) continue;
+        }
 
-              externalCategory: {
-                sourceId:
-                  source.id,
-                scheme:
-                  'TOUR_LCLS',
-              },
-            },
-          });
+        const location = tourLocation(item.payload);
+        const districtRegionId = districtByCode.get(location.districtCode ?? '') ?? null;
+        const codes = ['lclsSystm3', 'lclsSystm2', 'lclsSystm1'].flatMap((key, index) => {
+          const code = tourText(item.payload[key], 100);
+          return code ? [`${3 - index}:${code}`] : [];
+        });
+        const categoryIds = codes.flatMap((code) => {
+          const id = externalCategoryByCode.get(code);
+          return id === undefined ? [] : [id];
+        });
+        let placeId = mapping?.placeId;
+        let needsValidation = false;
 
-          if (
-            mapping.externalCategoryIds
-              .length > 0
-          ) {
-            await tx.placeExternalCategory.createMany({
-              data:
-                mapping.externalCategoryIds.map(
-                  (
-                    externalCategoryId,
-                  ) => ({
-                    placeId:
-                      mapping.placeId,
-
-                    externalCategoryId,
-                  }),
-                ),
-
-              skipDuplicates:
-                true,
-            });
+        if (placeId === undefined) {
+          const name = tourText(item.payload.title, 300);
+          if (!name || !districtRegionId || !location.roadAddress ||
+              (codes.length > 0 && categoryIds.length !== codes.length)) {
+            registrationReview.push({ contentId: item.contentId, reason: 'MISSING_OR_UNMAPPED_PLACE_DATA' });
+            continue;
           }
 
-          categoryMappedPlaceCount++;
-
-          categoryRowCount +=
-            mapping
-              .externalCategoryIds
-              .length;
-        }
-
-        /*
-         * 4. 간단한 post-validation
-         */
-        const rawCount =
-          await tx.rawTourApi.count({
-            where: {
-              sourceId:
-                source.id,
-
-              endpoint:
-                'areaBasedSyncList2',
-
-              contentId: {
-                in:
-                  allContentIds.length > 0
-                    ? allContentIds
-                    : ['__NO_CONTENT__'],
-              },
+          const sameName = await tx.place.findMany({
+            where: { name: { equals: name, mode: 'insensitive' } },
+            select: {
+              id: true, status: true, districtRegionId: true, roadAddress: true,
+              latitude: true, longitude: true,
+              externalIds: { where: { sourceId: source.id, idType: 'CONTENT_ID' }, select: { id: true } },
             },
           });
 
-        if (
-          allContentIds.length > 0 &&
-          rawCount <
-            allContentIds.length
-        ) {
-          throw new Error(
-            `TourAPI post-validation failed: ` +
-              `raw=${rawCount}, ` +
-              `expectedAtLeast=${allContentIds.length}`,
-          );
+          if (sameName.length > 0) {
+            const candidate = sameName[0];
+            const exactMatch = sameName.length === 1 && candidate.status === 'ACTIVE' &&
+              candidate.externalIds.length === 0 && candidate.districtRegionId === districtRegionId &&
+              candidate.roadAddress === location.roadAddress &&
+              location.latitude !== null && location.longitude !== null &&
+              candidate.latitude !== null && candidate.longitude !== null &&
+              Math.abs(Number(candidate.latitude) - location.latitude) <= 0.000001 &&
+              Math.abs(Number(candidate.longitude) - location.longitude) <= 0.000001;
+            if (!exactMatch) {
+              registrationReview.push({ contentId: item.contentId, reason: 'POSSIBLE_DUPLICATE' });
+              continue;
+            }
+            placeId = candidate.id;
+            linkedPlaceCount++;
+          } else {
+            let categoryId: bigint | undefined;
+            for (const code of codes) {
+              categoryId = categoryByCode.get(code);
+              if (categoryId !== undefined) break;
+
+              const externalCategoryId = externalCategoryByCode.get(code);
+              if (externalCategoryId === undefined) continue;
+              const examples = await tx.place.findMany({
+                where: {
+                  category: { isActive: true },
+                  externalCategories: { some: { externalCategoryId } },
+                },
+                distinct: ['categoryId'],
+                select: { categoryId: true },
+              });
+              if (examples.length === 1 && examples[0].categoryId !== null) {
+                categoryId = examples[0].categoryId;
+                break;
+              }
+              if (examples.length > 1) break;
+            }
+
+            if (categoryId === undefined) {
+              registrationReview.push({ contentId: item.contentId, reason: 'UNMAPPED_CATEGORY' });
+              continue;
+            }
+
+            const created = await tx.place.create({
+              data: {
+                name,
+                categoryId,
+                districtRegionId,
+                roadAddress: location.roadAddress,
+                postalCode: tourText(item.payload.zipcode, 20),
+                phone: tourText(item.payload.tel, 100),
+                latitude: location.latitude,
+                longitude: location.longitude,
+              },
+              select: { id: true },
+            });
+            placeId = created.id;
+            createdPlaceCount++;
+          }
+
+          await tx.placeExternalId.create({
+            data: {
+              placeId, sourceId: source.id, idType: 'CONTENT_ID', externalId: item.contentId,
+              firstSeenAt: now, lastSeenAt: now,
+            },
+          });
+          needsValidation = true;
+        } else {
+          // Compare with the provider's last applied values. Comparing only with Place
+          // would overwrite a verified repair each time the same source value reappears.
+          const applied = await tx.rawTourApi.findFirst({
+            where: {
+              ...rawKey,
+              endpoint: 'areaBasedSyncList2',
+              sourceModifiedAt: { lt: sourceModifiedAt },
+              requestPayload: { path: ['placeApplied'], equals: true },
+            },
+            orderBy: previousOrder,
+          });
+          const baseline = applied ?? await tx.rawTourApi.findFirst({
+            where: { ...rawKey, endpoint: 'areaBasedList2' },
+            orderBy: [{ fetchedAt: 'asc' }, { id: 'asc' }],
+          });
+          const oldPayload = (baseline?.responsePayload ?? {}) as Record<string, unknown>;
+          const oldLocation = tourLocation(oldPayload);
+
+          await tx.$queryRaw`SELECT id FROM places WHERE id = ${placeId} FOR UPDATE`;
+          const place = await tx.place.findUniqueOrThrow({
+            where: { id: placeId },
+            select: {
+              name: true, phone: true, latitude: true, longitude: true,
+              roadAddress: true, districtRegionId: true, ownerLockedFields: true,
+            },
+          });
+          const name = tourText(item.payload.title, 300);
+          const phone = tourText(item.payload.tel, 100);
+          const nameChanged = name !== null && name !== place.name &&
+            name !== tourText(oldPayload.title, 300) && !place.ownerLockedFields.includes('name');
+          const phoneChanged = phone !== null && phone !== place.phone &&
+            phone !== tourText(oldPayload.tel, 100) && !place.ownerLockedFields.includes('phone');
+
+          const locationLocked = TOUR_LOCATION_FIELDS.some((field) => place.ownerLockedFields.includes(field));
+          const addressChanged = !locationLocked && location.roadAddress !== null &&
+            location.roadAddress !== place.roadAddress && location.roadAddress !== oldLocation.roadAddress;
+          const districtChanged = !locationLocked && districtRegionId !== null &&
+            districtRegionId !== place.districtRegionId && location.districtCode !== oldLocation.districtCode;
+          const coordinatesChanged = !locationLocked && location.latitude !== null && location.longitude !== null &&
+            (location.latitude !== oldLocation.latitude || location.longitude !== oldLocation.longitude) &&
+            (location.latitude !== Number(place.latitude) || location.longitude !== Number(place.longitude));
+
+          needsValidation = addressChanged || districtChanged || coordinatesChanged;
+          if (nameChanged || phoneChanged || needsValidation) {
+            await tx.place.update({
+              where: { id: placeId },
+              data: {
+                ...(nameChanged ? { name: name! } : {}),
+                ...(phoneChanged ? { phone } : {}),
+                ...(addressChanged ? { roadAddress: location.roadAddress } : {}),
+                ...(districtChanged ? { districtRegionId } : {}),
+                ...(coordinatesChanged ? { latitude: location.latitude, longitude: location.longitude } : {}),
+                updatedAt: now,
+              },
+            });
+            updatedPlaceCount++;
+          }
         }
 
-        return {
-          fetchedCount:
-            prepared.fetchedCount,
+        if (categoryIds.length > 0 && categoryIds.length === codes.length) {
+          await tx.placeExternalCategory.deleteMany({
+            where: { placeId, externalCategory: { sourceId: source.id, scheme: 'TOUR_LCLS' } },
+          });
+          await tx.placeExternalCategory.createMany({
+            data: categoryIds.map((externalCategoryId) => ({ placeId, externalCategoryId })),
+            skipDuplicates: true,
+          });
+          categoryMappedPlaceCount++;
+          categoryRowCount += categoryIds.length;
+        }
 
-          activeCount:
-            prepared.activeCount,
+        if (needsValidation) {
+          const point = await tx.place.findUniqueOrThrow({
+            where: { id: placeId },
+            select: { latitude: true, longitude: true, districtRegionId: true },
+          });
+          const pending = {
+            latitude: point.latitude,
+            longitude: point.longitude,
+            expectedDistrictRegionId: point.districtRegionId,
+            matchedDistrictRegionId: null,
+            status: 'UNKNOWN',
+            reason: 'TOUR_SYNC_PENDING',
+            validatorVersion: 'SEOUL_ADDRESS_GEOCODE_V3',
+            validatedAt: now,
+          };
+          await tx.placeCoordinateValidation.upsert({
+            where: { placeId },
+            create: { placeId, ...pending },
+            update: pending,
+          });
+          validationPlaceIds.add(placeId.toString());
+        }
 
-          inactiveCount:
-            prepared.inactiveCount,
+        await tx.rawTourApi.update({
+          where: { id: raw.id },
+          data: { requestPayload: { ...requestPayload, placeApplied: true } },
+        });
+      }
 
-          mappedActiveCount:
-            prepared.mappedActiveCount,
-
-          mappedInactiveCount:
-            prepared.mappedInactiveCount,
-
-          unmappedActiveCount:
-            prepared.unmappedActiveCount,
-
-          unmappedInactiveCount:
-            prepared.unmappedInactiveCount,
-
-          rawInsertedCount,
-          rawSkippedCount,
-
-          externalIdTouchedCount,
-
-          categoryMappedPlaceCount,
-          categoryRowCount,
-        };
-      },
-      {
-        maxWait:
-          10_000,
-        timeout:
-          60_000,
-      },
-    );
+      return {
+        fetchedCount: prepared.fetchedCount,
+        activeCount: prepared.activeCount,
+        inactiveCount: prepared.inactiveCount,
+        mappedActiveCount: prepared.mappedActiveCount,
+        mappedInactiveCount: prepared.mappedInactiveCount,
+        unmappedActiveCount: prepared.unmappedActiveCount,
+        unmappedInactiveCount: prepared.unmappedInactiveCount,
+        rawInsertedCount, rawSkippedCount, externalIdTouchedCount,
+        categoryMappedPlaceCount, categoryRowCount,
+        createdPlaceCount, linkedPlaceCount, updatedPlaceCount,
+        validationPlaceIds: [...validationPlaceIds],
+        registrationReviewCount: registrationReview.length,
+        registrationReviewSample: registrationReview.slice(0, 25),
+      };
+    }, { maxWait: 10_000, timeout: 120_000 });
   }
 
   /**
@@ -1717,18 +1662,19 @@ export class TourService {
           SELECT DISTINCT ON (r.content_id)
             r.content_id,
             r.content_type_id,
-            r.source_modified_at
+            r.source_modified_at,
+            COALESCE(r.request_payload->>'showflag', r.response_payload->>'showflag') AS showflag
           FROM raw_tour_api r
           WHERE r.source_id = ${source.id}
             AND r.endpoint =
               'areaBasedSyncList2'
-            AND r.response_payload->>'showflag'
-              = '1'
             AND r.content_id IS NOT NULL
             AND r.source_modified_at IS NOT NULL
           ORDER BY
             r.content_id,
             r.source_modified_at DESC,
+            CASE WHEN COALESCE(r.request_payload->>'showflag', r.response_payload->>'showflag') = '0'
+                 THEN 0 ELSE 1 END,
             r.fetched_at DESC,
             r.id DESC
         )
@@ -1742,6 +1688,7 @@ export class TourService {
           ON pei.source_id = ${source.id}
          AND pei.id_type = 'CONTENT_ID'
          AND pei.external_id = ls.content_id
+        WHERE ls.showflag = '1'
         ORDER BY
           ls.source_modified_at,
           ls.content_id
@@ -2324,7 +2271,8 @@ export class TourService {
           SELECT DISTINCT ON (r.content_id)
             r.content_id,
             r.content_type_id,
-            r.source_modified_at
+            r.source_modified_at,
+            COALESCE(r.request_payload->>'showflag', r.response_payload->>'showflag') AS showflag
 
           FROM raw_tour_api r
 
@@ -2332,14 +2280,14 @@ export class TourService {
             r.source_id = ${source.id}
             AND r.endpoint =
                 'areaBasedSyncList2'
-            AND r.response_payload->>'showflag'
-                = '1'
             AND r.content_id IS NOT NULL
             AND r.source_modified_at IS NOT NULL
 
           ORDER BY
             r.content_id,
             r.source_modified_at DESC,
+            CASE WHEN COALESCE(r.request_payload->>'showflag', r.response_payload->>'showflag') = '0'
+                 THEN 0 ELSE 1 END,
             r.fetched_at DESC,
             r.id DESC
         )
@@ -2357,6 +2305,7 @@ export class TourService {
          AND pei.id_type = 'CONTENT_ID'
          AND pei.external_id = ls.content_id
 
+        WHERE ls.showflag = '1'
         ORDER BY
           ls.source_modified_at,
           ls.content_id
@@ -3024,6 +2973,16 @@ export class TourService {
       retryable,
       stopReason,
     };
+  }
+
+  async validatePendingTourCoordinates() {
+    const python = this.configService.get<string>('COORDINATE_PIPELINE_PYTHON') || 'python3';
+    const { stdout } = await execFileAsync(
+      python,
+      ['scripts/run_coordinate_pipeline_v3.py', '--tour-pending', '--apply'],
+      { cwd: process.cwd(), env: process.env, maxBuffer: 10 * 1024 * 1024, timeout: 900_000 },
+    );
+    return stdout.trim();
   }
 
   async normalizeSeoulOperatingHours() {
