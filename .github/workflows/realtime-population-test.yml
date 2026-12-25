@@ -1,0 +1,21 @@
+name: realtime-population-test
+# 이 브랜치(data/realtime-population)의 수집기 코드가 바뀔 때만 pytest를 돌린다.
+on:
+  push:
+    branches: [data/realtime-population]
+    paths:
+      - "realtime_population/**"
+      - "!realtime_population/data/**"
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: realtime_population
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest
