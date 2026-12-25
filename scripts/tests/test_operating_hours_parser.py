@@ -25,6 +25,7 @@ def parse(content_type_id, operating, rest):
         ("12", "00:00~24:00", None, "PARSE_24_HOURS"),
         ("12", "평일 09:00~18:00 / 주말 10:00~17:00", None, "PARSE_WEEKDAY_WEEKEND"),
         ("12", "월~금 09:00~18:00", "매주 토, 일요일", "PARSE_SINGLE_DAY_SCOPE"),
+        ("12", "- 월요일~금요일 10:30~21:00\n- 토요일~일요일 10:30~20:30", "연중무휴", "PARSE_MULTI_DAY_SCOPE"),
         ("12", None, "매주 월요일", "PARSE_CLOSED_DAYS_ONLY"),
         ("12", None, None, "NO_TIME_TEXT"),
         ("15", "10:00~18:00", None, "RAW_ONLY_EVENT"),
@@ -51,6 +52,22 @@ def test_classification(ctype, operating, rest, expected):
         ("39", "11:00~22:00 브레이크타임 15:00~16:00 브레이크타임 17:00~17:30", "매주 월요일", "SKIP_TIME_AMBIGUOUS"),
         # 위험 키워드
         ("38", "※ 점포별 상이함", "※ 점포별 상이함", "SKIP_TIME_AMBIGUOUS"),
+        # 요일 그룹별 시간이 자정을 넘음
+        ("39", "- 월요일~목요일 18:00~02:00\n- 금요일~토요일 18:00~04:00", "매주 일요일", "SKIP_DAY_SCOPE_AMBIGUOUS"),
+        # 요일이 '/'로 끊겨 한 그룹에 시간이 없음
+        ("12", "- 화요일 / 목요일~금요일 09:00~18:00\n- 수요일 09:00~20:00\n- 토요일~일요일 09:00~17:00", None,
+         "SKIP_DAY_SCOPE_AMBIGUOUS"),
+        # 마지막 요일 그룹 뒤에만 브레이크타임 (전체에 적용되는지 모름)
+        ("39", "- 월요일~금요일 11:00~22:00\n- 토요일~일요일 11:00~21:00 (브레이크타임 15:00~16:00, 17:00~17:30)",
+         "연중무휴", "SKIP_DAY_SCOPE_AMBIGUOUS"),
+        # 계절(월) 구분. 참고: 파서는 '3월'의 '월'을 월요일로 읽고 건너뛴다. 결과는 안전하지만 이유가 다르다
+        ("14", "- 3월~11월 10:00~18:00\n- 12월~2월 10:00~17:00", "매주 월요일", "SKIP_DAY_SCOPE_AMBIGUOUS"),
+        # 시설별 시간 ([공원] / [동물원] / [놀이동산])
+        ("12", "[공원]- 05:00~22:00[동물원]- 10:00~17:00[놀이동산]- 평일 10:00~18:30- 주말 10:00~19:30", "연중무휴",
+         "SKIP_MULTI_FACILITY_OR_PREFIX"),
+        # 전체 시간 뒤에 평일/주말별 준비시간이 따로 붙음
+        ("39", "- 11:00~23:00\n- 준비시간(평일) 15:00~17:00\n- 준비시간(주말) 16:00~17:00", "연중무휴",
+         "SKIP_MULTI_FACILITY_OR_PREFIX"),
     ],
 )
 def test_ambiguous_input_is_skipped_not_guessed(ctype, operating, rest, expected):
@@ -79,6 +96,19 @@ def test_break_time_applies_to_open_days_only():
 def test_weekday_weekend_split():
     _, week = parse("12", "평일 09:00~18:00 / 주말 10:00~17:00", None)
     assert [week[d] for d in ALL_DAYS] == ["09:00-18:00"] * 5 + ["10:00-17:00"] * 2
+
+
+def test_multi_day_scope_explicit_day_groups():
+    _, week = parse("12", "- 월요일 15:00~22:00\n- 화요일~금요일 13:00~22:00\n- 주말 11:00~22:00", "연중무휴")
+    assert [week[d] for d in ALL_DAYS] == ["15:00-22:00"] + ["13:00-22:00"] * 4 + ["11:00-22:00"] * 2
+
+
+def test_multi_day_scope_bracket_groups_with_break_and_closed_day():
+    # [평일]에만 준비시간, [토요일]은 따로, 일요일은 휴무
+    _, week = parse("39", "[평일]\n- 11:00~22:00\n- 준비시간 14:30~17:00\n[토요일]\n- 11:00~21:00", "매주 일요일")
+    assert all(week[d] == "11:00-22:00 / BREAK 14:30-17:00" for d in ALL_DAYS[:5])
+    assert week["SAT"] == "11:00-21:00"
+    assert week["SUN"] == "CLOSED"
 
 
 @pytest.mark.parametrize("rest", [None, "연중무휴"])
