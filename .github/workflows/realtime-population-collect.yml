@@ -1,0 +1,52 @@
+name: realtime-population-collect
+
+# 매시 5분에 서울시 실시간 인구데이터를 수집해 data/realtime-population 브랜치에 커밋한다.
+# GitHub schedule은 기본 브랜치의 워크플로만 실행하기 때문에 이 파일만 main에 둔다.
+# 수집기 코드와 데이터는 모두 data/realtime-population 브랜치에 있다. main에는 아무것도 커밋하지 않는다.
+# cron이 몇 분 늦어도 괜찮다. 시각은 API 응답의 PPLTN_TIME을 쓴다.
+on:
+  schedule:
+    - cron: "5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: realtime-population-collect
+  cancel-in-progress: false
+
+env:
+  DATA_BRANCH: data/realtime-population
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DATA_BRANCH }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Collect
+        working-directory: realtime_population
+        env:
+          SEOUL_API_KEY: ${{ secrets.SEOUL_API_KEY }}
+        run: python -m collector.fetch
+      - name: Commit to data branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add realtime_population/data/collected
+          if git diff --cached --quiet; then
+            echo "새 데이터 없음"
+            exit 0
+          fi
+          git commit -m "data: realtime population $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M') KST"
+          for i in 1 2 3; do
+            git pull --rebase --quiet origin "$DATA_BRANCH" && git push origin "HEAD:$DATA_BRANCH" && exit 0
+            sleep 5
+          done
+          exit 1
