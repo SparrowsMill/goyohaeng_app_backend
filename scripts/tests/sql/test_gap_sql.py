@@ -167,6 +167,22 @@ def test_missing_months_average_only_existing_months(db):
     assert rows[2]["naver_percentile"] == 0
 
 
+def test_missing_months_are_not_treated_as_zero(db):
+    """주제 1 예시 (80, 90, -, -, 70, 60): 운영 SQL은 A(있는 달만 평균 = 75)다. B(0으로 채움 = 50)가 아니다.
+
+    6개월 꽉 찬 74, 76 장소 사이에 끼면 75이고, 둘보다 아래면 50이다.
+    """
+    example = dict(zip(MONTHS, [80.0, 90.0, None, None, 70.0, 60.0]))
+    s = simple(3, places=[
+        Place("d0", naver={m: v for m, v in example.items() if v is not None}),
+        Place("d1", naver={m: 74.0 for m in MONTHS}),
+        Place("d2", naver={m: 76.0 for m in MONTHS}),
+    ])
+    rows = load_and_run(db, s)
+    assert rows[0]["naver_percentile"] == 0.5  # 74 < 75 < 76
+    assert compute(s)[0].naver_percentile == 0.5
+
+
 @pytest.mark.parametrize(
     "case",
     ["reference_zero", "reference_point_missing", "outside_window", "inactive_term", "stale_raw_window"],
