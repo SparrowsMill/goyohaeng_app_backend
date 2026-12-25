@@ -1,0 +1,76 @@
+name: python-tests
+
+# scripts/의 Python 테스트. NestJS 앱 빌드와는 무관하다.
+# - unit: DB와 네트워크 없이 돈다 (pytest 기본값 -m unit).
+# - sql:  서비스 컨테이너 Postgres에 prisma/migrations를 적용하고, 운영 Gap SQL을
+#         gap-score-calculation.service.ts에서 꺼내 합성 데이터로 검증한다.
+# 어느 job도 Neon이나 외부 API에 접속하지 않는다. 시크릿도 쓰지 않는다.
+on:
+  pull_request:
+    paths:
+      - "scripts/**"
+      - "prisma/migrations/**"
+      - "src/external-api/automation/gap-score-calculation.service.ts"
+      - "pyproject.toml"
+      - "requirements-dev.txt"
+      - ".github/workflows/python-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/**"
+      - "prisma/migrations/**"
+      - "src/external-api/automation/gap-score-calculation.service.ts"
+      - "pyproject.toml"
+      - "requirements-dev.txt"
+      - ".github/workflows/python-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest
+
+  sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: goyohaeng_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d goyohaeng_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      TEST_PG_ADMIN_URL: postgresql://test:test@localhost:55432/goyohaeng_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -m sql
