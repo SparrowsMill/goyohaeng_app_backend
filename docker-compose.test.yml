@@ -1,0 +1,20 @@
+# pytest -m sql 전용 로컬 Postgres. 운영(Neon)과 무관하고 데이터는 컨테이너를 내리면 사라진다.
+#   docker compose -f docker-compose.test.yml up -d
+#   pytest -m sql
+#   docker compose -f docker-compose.test.yml down
+services:
+  postgres-test:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+      POSTGRES_DB: goyohaeng_test
+    ports:
+      - "55432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test -d goyohaeng_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

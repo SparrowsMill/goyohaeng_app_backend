@@ -1,7 +1,7 @@
 # Python 스크립트(scripts/)용 설정. NestJS 앱과는 무관하다.
 # 설치: pip install -r requirements-dev.txt
 # 실행: pytest            (기본: unit 테스트만, DB/네트워크 불필요)
-#       pytest -m sql     (로컬 Postgres 필요, 추후 추가)
+#       pytest -m sql     (로컬 Postgres 필요: docker compose -f docker-compose.test.yml up -d --wait)
 
 [tool.pytest.ini_options]
 testpaths = ["scripts/tests"]
